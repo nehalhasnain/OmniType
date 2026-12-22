@@ -18,6 +18,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var isProcessing = false
     private var activeAppAtRecordStart: String?
     private var eventTapActive = false
+    private var lastKnownAXTrusted = false
     private var permissionPollTimer: Timer?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -34,6 +35,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self?.rebuildMenu()
         }
 
+        lastKnownAXTrusted = AXIsProcessTrusted()
         eventTapActive = hotkeys.start()
         if !eventTapActive {
             startPermissionWatch()
@@ -102,16 +104,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func startPermissionWatch() {
         permissionPollTimer?.invalidate()
-        permissionPollTimer = Timer.scheduledTimer(withTimeInterval: 3.0, repeats: true) { [weak self] timer in
+        permissionPollTimer = Timer.scheduledTimer(withTimeInterval: 2.5, repeats: true) { [weak self] timer in
             guard let self = self else { return }
-            if AXIsProcessTrusted() {
-                self.eventTapActive = self.hotkeys.start()
-                if self.eventTapActive {
-                    timer.invalidate()
-                    self.permissionPollTimer = nil
-                    self.rebuildMenu()
-                }
+            let nowTrusted = AXIsProcessTrusted()
+            // Only restart hotkeys when AX transitions from false -> true, never in a loop while already running
+            guard nowTrusted && !self.lastKnownAXTrusted && !self.recorder.isRecording else {
+                return
             }
+            self.lastKnownAXTrusted = true
+            self.eventTapActive = self.hotkeys.start()
+            if self.eventTapActive {
+                timer.invalidate()
+                self.permissionPollTimer = nil
+            }
+            self.rebuildMenu()
         }
     }
 
@@ -249,6 +255,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let header = NSMenuItem(title: "OmniType • Hold \(cfg.triggerKey.shortName) or Double-Tap \(cfg.triggerKey.shortName)", action: nil, keyEquivalent: "")
         header.isEnabled = false
         menu.addItem(header)
+
+        let hookInfo = NSMenuItem(title: "Keyboard Hook: \(hotkeys.hookStatus.rawValue)", action: nil, keyEquivalent: "")
+        hookInfo.isEnabled = false
+        menu.addItem(hookInfo)
+
+        let manualTitle = recorder.isRecording ? "Stop Recording & Paste" : "Start Dictation Now (Manual)"
+        let manualItem = NSMenuItem(title: manualTitle, action: #selector(toggleManualDictation), keyEquivalent: "")
+        manualItem.target = self
+        menu.addItem(manualItem)
 
         let micOK = AVCaptureDevice.authorizationStatus(for: .audio) == .authorized
         let axOK = AXIsProcessTrusted()
@@ -498,11 +513,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    @objc private func toggleManualDictation() {
+        if recorder.isRecording {
+            hotkeys.notifyRecordingEndedExternally()
+            finishRecordingAndTranscribe()
+        } else {
+            beginRecording(kind: .handsFree)
+        }
+    }
+
     @objc private func requestAccessibilityAndRefresh() {
         let opts: NSDictionary = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true]
         let trusted = AXIsProcessTrustedWithOptions(opts)
+        lastKnownAXTrusted = trusted
         if trusted {
             eventTapActive = hotkeys.start()
+            if eventTapActive {
+                permissionPollTimer?.invalidate()
+                permissionPollTimer = nil
+            }
             hud.showSuccess(text: "Permissions active!")
         } else {
             openAccessibilitySettings()

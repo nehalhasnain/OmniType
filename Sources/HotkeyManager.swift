@@ -7,16 +7,25 @@ final class HotkeyManager {
         case handsFree
     }
 
+    enum HookStatus: String {
+        case eventTap = "CGEventTap Active"
+        case fallbackMonitor = "Global Monitor Active"
+        case inactive = "Inactive (Need Accessibility)"
+    }
+
     var triggerKey: TriggerKey = .fnGlobe
 
     var onStartRecording: ((RecordingKind) -> Void)?
     var onStopRecording: (() -> Void)?
     var onCancelRecording: (() -> Void)?
 
+    private(set) var hookStatus: HookStatus = .inactive
+
     private var eventTap: CFMachPort?
     private var runLoopSource: CFRunLoopSource?
     private var fallbackFlagsMonitor: Any?
     private var fallbackKeyMonitor: Any?
+    private var localFlagsMonitor: Any?
 
     private var isTriggerDown = false
     private var triggerDownAt: Date?
@@ -25,18 +34,38 @@ final class HotkeyManager {
     private var otherKeyPressedDuringHold = false
 
     private let doubleTapWindow: TimeInterval = 0.40
-    private let minHoldDuration: TimeInterval = 0.28
+    private let minHoldDuration: TimeInterval = 0.25
 
     deinit {
         stop()
     }
 
+    @discardableResult
     func start() -> Bool {
         stop()
-        if startCGEventTap() {
+        // Always register local monitor so hotkeys work even if OmniType owns focus
+        localFlagsMonitor = NSEvent.addLocalMonitorForEvents(matching: .flagsChanged) { [weak self] event in
+            guard let self = self else { return event }
+            let flags = CGEventFlags(rawValue: UInt64(event.modifierFlags.rawValue))
+            self.handleFlagsChanged(keyCode: Int(event.keyCode), cgFlags: flags)
+            return event
+        }
+
+        // .defaultTap works with Accessibility permission alone on macOS Sequoia (no separate Input Monitoring needed)
+        if startCGEventTap(options: .defaultTap) {
+            hookStatus = .eventTap
+            NSLog("OmniType: HotkeyManager started with CGEventTap (.defaultTap)")
             return true
         }
+        if startCGEventTap(options: .listenOnly) {
+            hookStatus = .eventTap
+            NSLog("OmniType: HotkeyManager started with CGEventTap (.listenOnly)")
+            return true
+        }
+
         startFallbackMonitors()
+        hookStatus = AXIsProcessTrusted() ? .fallbackMonitor : .inactive
+        NSLog("OmniType: HotkeyManager running with fallback NSEvent monitor (AX=\(AXIsProcessTrusted()))")
         return false
     }
 
@@ -58,6 +87,11 @@ final class HotkeyManager {
             NSEvent.removeMonitor(m)
             fallbackKeyMonitor = nil
         }
+        if let m = localFlagsMonitor {
+            NSEvent.removeMonitor(m)
+            localFlagsMonitor = nil
+        }
+        hookStatus = .inactive
         resetState()
     }
 
@@ -74,7 +108,7 @@ final class HotkeyManager {
         otherKeyPressedDuringHold = false
     }
 
-    private func startCGEventTap() -> Bool {
+    private func startCGEventTap(options: CGEventTapOptions) -> Bool {
         let mask: CGEventMask =
             (1 << CGEventType.flagsChanged.rawValue) |
             (1 << CGEventType.keyDown.rawValue)
@@ -109,7 +143,7 @@ final class HotkeyManager {
         guard let tap = CGEvent.tapCreate(
             tap: .cgSessionEventTap,
             place: .headInsertEventTap,
-            options: .listenOnly,
+            options: options,
             eventsOfInterest: mask,
             callback: callback,
             userInfo: userInfo
@@ -142,9 +176,9 @@ final class HotkeyManager {
         switch triggerKey {
         case .fnGlobe:
             let fnFlag = cgFlags.contains(.maskSecondaryFn)
-            let isFnKey = (keyCode == 63 || keyCode == 179)
             let hasOther = !cgFlags.intersection(otherModsMask).isEmpty
-            if isFnKey || (isTriggerDown && !fnFlag) {
+            // Detect any transition of the Fn/Globe modifier flag regardless of Mac keyboard model/keyCode
+            if fnFlag != isTriggerDown {
                 return (true, fnFlag, hasOther)
             }
             return (false, false, hasOther)
@@ -154,7 +188,7 @@ final class HotkeyManager {
             let isRightOpt = (keyCode == Int(kVK_RightOption))
             let others: CGEventFlags = [.maskShift, .maskControl, .maskCommand]
             let hasOther = !cgFlags.intersection(others).isEmpty
-            if isRightOpt || (isTriggerDown && !optFlag) {
+            if (isRightOpt && optFlag != isTriggerDown) || (isTriggerDown && !optFlag) {
                 return (true, optFlag, hasOther)
             }
             return (false, false, hasOther)
@@ -164,7 +198,7 @@ final class HotkeyManager {
             let isRightCmd = (keyCode == Int(kVK_RightCommand))
             let others: CGEventFlags = [.maskShift, .maskControl, .maskAlternate]
             let hasOther = !cgFlags.intersection(others).isEmpty
-            if isRightCmd || (isTriggerDown && !cmdFlag) {
+            if (isRightCmd && cmdFlag != isTriggerDown) || (isTriggerDown && !cmdFlag) {
                 return (true, cmdFlag, hasOther)
             }
             return (false, false, hasOther)
