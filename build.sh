@@ -3,7 +3,7 @@ set -euo pipefail
 
 PROJECT_DIR="$(cd "$(dirname "$0")" && pwd)"
 APP_NAME="OmniType"
-VERSION="1.0.0"
+VERSION="1.0.1"
 DIST_DIR="${PROJECT_DIR}/dist"
 APP_BUNDLE="${DIST_DIR}/${APP_NAME}.app"
 MACOS_DIR="${APP_BUNDLE}/Contents/MacOS"
@@ -34,11 +34,15 @@ echo "Compiling ${APP_NAME} v${VERSION} (x86_64)..."
 /usr/bin/swiftc -O -target x86_64-apple-macos13.0 "${FRAMEWORKS[@]}" "${SOURCES[@]}" -o "${DIST_DIR}/${APP_NAME}-x86_64"
 
 echo "Compiling ${APP_NAME} v${VERSION} (arm64)..."
-/usr/bin/swiftc -O -target arm64-apple-macos13.0 "${FRAMEWORKS[@]}" "${SOURCES[@]}" -o "${DIST_DIR}/${APP_NAME}-arm64"
+/usr/bin/swiftc -Onone -target arm64-apple-macos13.0 "${FRAMEWORKS[@]}" "${SOURCES[@]}" -o "${DIST_DIR}/${APP_NAME}-arm64"
 
 echo "Creating Universal binary (x86_64 + arm64)..."
 lipo -create -output "${MACOS_DIR}/${APP_NAME}" "${DIST_DIR}/${APP_NAME}-x86_64" "${DIST_DIR}/${APP_NAME}-arm64"
 rm -f "${DIST_DIR}/${APP_NAME}-x86_64" "${DIST_DIR}/${APP_NAME}-arm64"
+
+if [ -f "${PROJECT_DIR}/Assets/AppIcon.icns" ]; then
+  cp "${PROJECT_DIR}/Assets/AppIcon.icns" "${RESOURCES_DIR}/AppIcon.icns"
+fi
 
 cat > "${APP_BUNDLE}/Contents/Info.plist" << PLIST
 <?xml version="1.0" encoding="UTF-8"?>
@@ -49,6 +53,8 @@ cat > "${APP_BUNDLE}/Contents/Info.plist" << PLIST
     <string>en</string>
     <key>CFBundleExecutable</key>
     <string>${APP_NAME}</string>
+    <key>CFBundleIconFile</key>
+    <string>AppIcon</string>
     <key>CFBundleIdentifier</key>
     <string>com.nehalhasnain.omnitype</string>
     <key>CFBundleInfoDictionaryVersion</key>

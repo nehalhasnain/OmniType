@@ -1,6 +1,15 @@
-# OmniType
+<p align="center">
+  <img src="Assets/logo.png" alt="OmniType Logo" width="128" height="128" />
+</p>
 
-**Ultra-lightweight (~600 KB, ~28 MB RAM) native macOS voice-to-text menu-bar app** powered by your own free **Gemini** or **Groq** API key. Hold **`Fn`**, speak naturally in any language, release, and watch clean, polished text paste straight into **Terminal, Word, Browsers, Slack, VS Code, or any macOS app**.
+<h1 align="center">OmniType</h1>
+
+<p align="center">
+  <strong>Ultra-lightweight (~1 MB, ~28 MB RAM) native macOS voice-to-text menu-bar app</strong><br/>
+  Powered by your own free <strong>Gemini</strong> or <strong>Groq</strong> API key — Intel &amp; Apple Silicon Universal.
+</p>
+
+Hold **`Fn`**, speak naturally in any language, release, and watch clean, polished text paste straight into **Terminal, Word, Browsers, Slack, VS Code, or any macOS app**.
 
 No Electron bloat. No multi-gigabyte local models. No 2,000-word weekly caps. Runs natively on both **Intel (`x86_64`)** and **Apple Silicon (`arm64`)** Macs.
 
@@ -38,7 +47,7 @@ No Electron bloat. No multi-gigabyte local models. No 2,000-word weekly caps. Ru
 ## Quick Install (macOS 13+)
 
 ### Option 1: Download the Universal DMG (Recommended)
-1. Download **`OmniType-v1.0.0-universal.dmg`** from [GitHub Releases](../../releases).
+1. Download the latest **`OmniType-*-universal.dmg`** from [GitHub Releases](../../releases).
 2. Open the `.dmg` and drag **OmniType** into **Applications**.
 3. **First-time Gatekeeper note (unsigned open-source build):** Because this open-source app is not notarized with a paid Apple Developer certificate, macOS may block the first launch. Run this once in Terminal (or go to *System Settings → Privacy & Security → Open Anyway*):
    ```bash
@@ -81,4 +90,4 @@ open /Applications/OmniType.app
 
 ## License
 
-MIT License — see [LICENSE](LICENSE). Built by **Md. Nehal Hasnain**.
+Apache License 2.0 — see [LICENSE](LICENSE). Built by **Md. Nehal Hasnain**.
