@@ -21,6 +21,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var eventTapActive = false
     private var lastKnownAXTrusted = false
     private var permissionPollTimer: Timer?
+    private var updateCheckTimer: Timer?
+    private var promptedUpdateVersion: String?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
@@ -51,14 +53,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 self?.promptForAPIKeys(isFirstRun: true)
             }
         } else {
+            handlePostUpdateCheck()
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in
                 self?.checkFnKeyConflictIfNeeded()
             }
         }
+
+        scheduleBackgroundUpdateChecks()
     }
 
     func applicationWillTerminate(_ notification: Notification) {
         permissionPollTimer?.invalidate()
+        updateCheckTimer?.invalidate()
         hotkeys.stop()
         recorder.stopAndDiscard()
     }
@@ -294,9 +300,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let keyOK = cfg.hasAnyKey
         let fnUsage = AppleFnUsage.current()
         let fnConflict = (cfg.triggerKey == .fnGlobe) && fnUsage.isConflicting
+        let pendingUpdate = UpdateManager.shared.availableUpdate
 
-        if !micOK || !axOK || !keyOK || fnConflict {
+        if !micOK || !axOK || !keyOK || fnConflict || pendingUpdate != nil {
             menu.addItem(NSMenuItem.separator())
+            if let update = pendingUpdate {
+                let item = NSMenuItem(title: "Update Available: v\(update.version) (Install & Relaunch...)", action: #selector(promptAvailableUpdate), keyEquivalent: "")
+                item.target = self
+                menu.addItem(item)
+            }
             if !keyOK {
                 let item = NSMenuItem(title: "! Set Free Gemini / Groq API Key...", action: #selector(openAPIKeyDialog), keyEquivalent: "")
                 item.target = self
@@ -395,7 +407,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         loginItem.state = ConfigStore.shared.isLaunchAtLoginEnabled ? .on : .off
         menu.addItem(loginItem)
 
+        let autoUpdateItem = NSMenuItem(title: "Automatically Check for Updates", action: #selector(toggleAutoCheckUpdates), keyEquivalent: "")
+        autoUpdateItem.target = self
+        autoUpdateItem.state = cfg.autoCheckUpdates ? .on : .off
+        menu.addItem(autoUpdateItem)
+
         menu.addItem(NSMenuItem.separator())
+
+        let checkUpdateTitle = UpdateManager.shared.isInstalling
+            ? "Installing Update..."
+            : (UpdateManager.shared.isChecking ? "Checking for Updates..." : "Check for Updates... (v\(UpdateManager.shared.currentVersion))")
+        let checkUpdateItem = NSMenuItem(title: checkUpdateTitle, action: #selector(checkForUpdatesManually), keyEquivalent: "")
+        checkUpdateItem.target = self
+        checkUpdateItem.isEnabled = !UpdateManager.shared.isChecking && !UpdateManager.shared.isInstalling
+        menu.addItem(checkUpdateItem)
 
         let keyMenuItem = NSMenuItem(title: "Set API Keys (Gemini / Groq)...", action: #selector(openAPIKeyDialog), keyEquivalent: "")
         keyMenuItem.target = self
@@ -470,6 +495,158 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let next = !ConfigStore.shared.isLaunchAtLoginEnabled
         ConfigStore.shared.setLaunchAtLogin(next)
         rebuildMenu()
+    }
+
+    @objc private func toggleAutoCheckUpdates() {
+        ConfigStore.shared.config.autoCheckUpdates.toggle()
+        ConfigStore.shared.save()
+        scheduleBackgroundUpdateChecks()
+        rebuildMenu()
+    }
+
+    private func handlePostUpdateCheck() {
+        let current = UpdateManager.shared.currentVersion
+        let previous = ConfigStore.shared.config.lastSeenAppVersion
+        if previous != current {
+            ConfigStore.shared.config.lastSeenAppVersion = current
+            ConfigStore.shared.save()
+
+            if !previous.isEmpty && UpdateManager.isVersion(current, newerThan: previous) {
+                if AXIsProcessTrusted() {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self] in
+                        self?.hud.showSuccess(text: "Updated to OmniType v\(current)")
+                    }
+                } else {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.9) { [weak self] in
+                        self?.showPostUpdateAccessibilityAlert(version: current)
+                    }
+                }
+            }
+        }
+    }
+
+    private func showPostUpdateAccessibilityAlert(version: String) {
+        let alert = NSAlert()
+        alert.alertStyle = .informational
+        alert.messageText = "Updated to OmniType v\(version)"
+        alert.informativeText = """
+        Because this open-source build is unsigned, macOS resets Accessibility trust whenever the app binary changes.
+
+        In System Settings → Privacy & Security → Accessibility:
+        1. Select OmniType and click "−" to remove the old entry
+        2. Click "+" and re-add /Applications/OmniType.app
+
+        OmniType will activate automatically as soon as you do—no restart needed.
+        """
+        alert.addButton(withTitle: "Open Accessibility Settings")
+        alert.addButton(withTitle: "Later")
+
+        if presentFloatingAlert(alert) == .alertFirstButtonReturn {
+            openAccessibilitySettings()
+        }
+    }
+
+    private func scheduleBackgroundUpdateChecks() {
+        updateCheckTimer?.invalidate()
+        updateCheckTimer = nil
+        guard ConfigStore.shared.config.autoCheckUpdates else { return }
+
+        DispatchQueue.main.asyncAfter(deadline: .now() + 12.0) { [weak self] in
+            self?.runBackgroundUpdateCheck()
+        }
+        updateCheckTimer = Timer.scheduledTimer(withTimeInterval: 12 * 60 * 60, repeats: true) { [weak self] _ in
+            self?.runBackgroundUpdateCheck()
+        }
+    }
+
+    private func runBackgroundUpdateCheck() {
+        guard ConfigStore.shared.config.autoCheckUpdates else { return }
+        UpdateManager.shared.checkForUpdates { [weak self] outcome in
+            guard let self = self else { return }
+            self.rebuildMenu()
+            if case .updateAvailable(let info) = outcome, self.promptedUpdateVersion != info.version {
+                self.promptedUpdateVersion = info.version
+                self.hud.showSuccess(text: "OmniType v\(info.version) available in menu")
+            }
+        }
+    }
+
+    @objc private func checkForUpdatesManually() {
+        hud.showTranscribing(text: "Checking updates...")
+        rebuildMenu()
+        UpdateManager.shared.checkForUpdates { [weak self] outcome in
+            guard let self = self else { return }
+            self.hud.hideImmediately()
+            self.rebuildMenu()
+            switch outcome {
+            case .updateAvailable(let info):
+                self.showUpdateAlert(info)
+            case .upToDate(let current):
+                self.hud.showSuccess(text: "Up to date (v\(current))")
+            case .failed(let message):
+                let alert = NSAlert()
+                alert.alertStyle = .warning
+                alert.messageText = "Update Check Failed"
+                alert.informativeText = "\(message)\n\nYou can also check GitHub Releases directly."
+                alert.addButton(withTitle: "Open GitHub Releases")
+                alert.addButton(withTitle: "OK")
+                if self.presentFloatingAlert(alert) == .alertFirstButtonReturn,
+                   let url = URL(string: "https://github.com/nehalhasnain/OmniType/releases") {
+                    NSWorkspace.shared.open(url)
+                }
+            }
+        }
+    }
+
+    @objc private func promptAvailableUpdate() {
+        if let info = UpdateManager.shared.availableUpdate {
+            showUpdateAlert(info)
+        } else {
+            checkForUpdatesManually()
+        }
+    }
+
+    private func showUpdateAlert(_ info: UpdateReleaseInfo) {
+        let alert = NSAlert()
+        alert.alertStyle = .informational
+        alert.messageText = "OmniType v\(info.version) Is Available"
+        let notesSnippet: String
+        if let notes = info.notes, !notes.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            notesSnippet = "\n\n\(notes)"
+        } else {
+            notesSnippet = ""
+        }
+        alert.informativeText = "You are running v\(UpdateManager.shared.currentVersion). Click Install & Relaunch to download, verify, and update automatically.\(notesSnippet)"
+        alert.addButton(withTitle: "Install & Relaunch")
+        alert.addButton(withTitle: "Release Notes")
+        alert.addButton(withTitle: "Later")
+
+        let response = presentFloatingAlert(alert)
+        if response == .alertFirstButtonReturn {
+            UpdateManager.shared.downloadAndInstall(
+                info,
+                onStatus: { [weak self] status in
+                    self?.hud.showTranscribing(text: status)
+                    self?.rebuildMenu()
+                },
+                onFailure: { [weak self] err in
+                    guard let self = self else { return }
+                    self.hud.hideImmediately()
+                    self.rebuildMenu()
+                    let errAlert = NSAlert()
+                    errAlert.alertStyle = .warning
+                    errAlert.messageText = "Automatic Update Failed"
+                    errAlert.informativeText = "\(err)\n\nYou can download v\(info.version) manually from GitHub."
+                    errAlert.addButton(withTitle: "Open Release Page")
+                    errAlert.addButton(withTitle: "OK")
+                    if self.presentFloatingAlert(errAlert) == .alertFirstButtonReturn {
+                        NSWorkspace.shared.open(info.releaseURL)
+                    }
+                }
+            )
+        } else if response == .alertSecondButtonReturn {
+            NSWorkspace.shared.open(info.releaseURL)
+        }
     }
 
     @objc private func openAPIKeyDialog() {

@@ -40,6 +40,7 @@ No Electron bloat. No multi-gigabyte local models. No 2,000-word weekly caps. Ru
 * **Automatic Model Failover** — cycles cleanly through `gemini-3.1-flash-lite` (`thinkingLevel: "minimal"`), `gemini-3.5-flash-lite`, `gemini-2.5-flash`, `gemini-3.5-transcribe`, and optional **Groq Whisper Large v3 Turbo**.
 * **Sleek Non-Activating Floating Pill HUD** — shows live audio waveform without stealing focus from your active app.
 * **Custom Vocabulary** — add domain terminology, names, or acronyms in `~/.config/omnitype/config.json`.
+* **Built-In GitHub Auto-Updater** — checks GitHub Releases quietly in the background (rate-limit free) and lets you click **Install & Relaunch** right from the menu bar, with SHA-256 checksum & code-signature verification.
 * **Launch at Login + Recent History** — click any of your last 8 transcriptions in the menu bar to re-copy.
 
 ---

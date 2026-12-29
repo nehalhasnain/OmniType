@@ -77,6 +77,8 @@ struct AppConfig: Codable {
     var playSounds: Bool
     var customVocabulary: [String]
     var dismissedFnConflictWarning: Bool
+    var autoCheckUpdates: Bool
+    var lastSeenAppVersion: String
 
     static let defaultVocabulary: [String] = [
         "OmniType",
@@ -97,7 +99,9 @@ struct AppConfig: Codable {
             restoreClipboard: true,
             playSounds: true,
             customVocabulary: defaultVocabulary,
-            dismissedFnConflictWarning: false
+            dismissedFnConflictWarning: false,
+            autoCheckUpdates: true,
+            lastSeenAppVersion: ""
         )
     }
 
@@ -110,7 +114,9 @@ struct AppConfig: Codable {
         restoreClipboard: Bool,
         playSounds: Bool,
         customVocabulary: [String],
-        dismissedFnConflictWarning: Bool = false
+        dismissedFnConflictWarning: Bool = false,
+        autoCheckUpdates: Bool = true,
+        lastSeenAppVersion: String = ""
     ) {
         self.geminiApiKey = geminiApiKey
         self.groqApiKey = groqApiKey
@@ -121,6 +127,8 @@ struct AppConfig: Codable {
         self.playSounds = playSounds
         self.customVocabulary = customVocabulary
         self.dismissedFnConflictWarning = dismissedFnConflictWarning
+        self.autoCheckUpdates = autoCheckUpdates
+        self.lastSeenAppVersion = lastSeenAppVersion
     }
 
     init(from decoder: Decoder) throws {
@@ -135,6 +143,8 @@ struct AppConfig: Codable {
         self.playSounds = try c.decodeIfPresent(Bool.self, forKey: .playSounds) ?? def.playSounds
         self.customVocabulary = try c.decodeIfPresent([String].self, forKey: .customVocabulary) ?? def.customVocabulary
         self.dismissedFnConflictWarning = try c.decodeIfPresent(Bool.self, forKey: .dismissedFnConflictWarning) ?? def.dismissedFnConflictWarning
+        self.autoCheckUpdates = try c.decodeIfPresent(Bool.self, forKey: .autoCheckUpdates) ?? def.autoCheckUpdates
+        self.lastSeenAppVersion = try c.decodeIfPresent(String.self, forKey: .lastSeenAppVersion) ?? def.lastSeenAppVersion
     }
 
     var hasAnyKey: Bool {

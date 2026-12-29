@@ -3,7 +3,8 @@ set -euo pipefail
 
 PROJECT_DIR="$(cd "$(dirname "$0")" && pwd)"
 APP_NAME="OmniType"
-VERSION="1.0.4"
+VERSION="1.0.5"
+SIGN_IDENTITY="${OMNITYPE_SIGN_IDENTITY:--}"
 DIST_DIR="${PROJECT_DIR}/dist"
 APP_BUNDLE="${DIST_DIR}/${APP_NAME}.app"
 MACOS_DIR="${APP_BUNDLE}/Contents/MacOS"
@@ -16,6 +17,7 @@ SOURCES=(
   "${PROJECT_DIR}/Sources/HotkeyManager.swift"
   "${PROJECT_DIR}/Sources/FloatingHUD.swift"
   "${PROJECT_DIR}/Sources/PasteHelper.swift"
+  "${PROJECT_DIR}/Sources/UpdateManager.swift"
   "${PROJECT_DIR}/Sources/AppDelegate.swift"
   "${PROJECT_DIR}/Sources/main.swift"
 )
@@ -66,7 +68,7 @@ cat > "${APP_BUNDLE}/Contents/Info.plist" << PLIST
     <key>CFBundleShortVersionString</key>
     <string>${VERSION}</string>
     <key>CFBundleVersion</key>
-    <string>4</string>
+    <string>5</string>
     <key>LSMinimumSystemVersion</key>
     <string>13.0</string>
     <key>LSUIElement</key>
@@ -79,7 +81,12 @@ cat > "${APP_BUNDLE}/Contents/Info.plist" << PLIST
 </plist>
 PLIST
 
-codesign --force --deep --sign - "${APP_BUNDLE}"
+if [[ "${SIGN_IDENTITY}" == "-" ]]; then
+  codesign --force --deep --sign - "${APP_BUNDLE}"
+else
+  echo "Signing with certificate: ${SIGN_IDENTITY}"
+  codesign --force --deep --options runtime --sign "${SIGN_IDENTITY}" "${APP_BUNDLE}"
+fi
 
 if [[ "${1:-}" == "--install" ]]; then
   rm -rf "/Applications/${APP_NAME}.app"
@@ -95,8 +102,25 @@ if [[ "${1:-}" == "--dmg" || "${2:-}" == "--dmg" ]]; then
   ln -s /Applications "${DMG_STAGE}/Applications"
   hdiutil create -volname "${APP_NAME}" -srcfolder "${DMG_STAGE}" -ov -format UDZO "${DMG_OUT}" >/dev/null
   rm -rf "${DMG_STAGE}"
+  DMG_SHA256="$(shasum -a 256 "${DMG_OUT}" | awk '{print $1}')"
+  RELEASE_NOTES="${OMNITYPE_RELEASE_NOTES:-OmniType v${VERSION} — Universal macOS build (Intel + Apple Silicon).}"
+  python3 -c '
+import json, sys
+data = {
+    "version": sys.argv[1],
+    "tag": "v" + sys.argv[1],
+    "dmg_url": f"https://github.com/nehalhasnain/OmniType/releases/download/v{sys.argv[1]}/{sys.argv[2]}-v{sys.argv[1]}-universal.dmg",
+    "sha256": sys.argv[3],
+    "release_url": f"https://github.com/nehalhasnain/OmniType/releases/tag/v{sys.argv[1]}",
+    "notes": sys.argv[4],
+}
+with open(sys.argv[5], "w") as f:
+    json.dump(data, f, indent=2)
+    f.write("\n")
+' "${VERSION}" "${APP_NAME}" "${DMG_SHA256}" "${RELEASE_NOTES}" "${DIST_DIR}/update.json"
   echo "Created Universal DMG: ${DMG_OUT}"
-  ls -lh "${DMG_OUT}"
+  echo "Created Update Manifest: ${DIST_DIR}/update.json (sha256=${DMG_SHA256})"
+  ls -lh "${DMG_OUT}" "${DIST_DIR}/update.json"
 fi
 
 echo "Done:"
