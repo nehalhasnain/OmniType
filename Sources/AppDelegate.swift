@@ -111,11 +111,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func startPermissionWatch() {
         permissionPollTimer?.invalidate()
-        permissionPollTimer = Timer.scheduledTimer(withTimeInterval: 2.5, repeats: true) { [weak self] timer in
+        permissionPollTimer = Timer.scheduledTimer(withTimeInterval: 1.5, repeats: true) { [weak self] timer in
             guard let self = self else { return }
-            let nowTrusted = AXIsProcessTrusted()
-            // Only restart hotkeys when AX transitions from false -> true, never in a loop while already running
-            guard nowTrusted && !self.lastKnownAXTrusted && !self.recorder.isRecording else {
+            guard AXIsProcessTrusted(), self.hotkeys.hookStatus != .eventTap, !self.recorder.isRecording else {
                 return
             }
             self.lastKnownAXTrusted = true
@@ -123,6 +121,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             if self.eventTapActive {
                 timer.invalidate()
                 self.permissionPollTimer = nil
+                self.hud.showSuccess(text: "Accessibility active! Ready")
             }
             self.rebuildMenu()
         }
@@ -257,6 +256,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     func menuWillOpen(_ menu: NSMenu) {
         if menu === statusMenu {
+            if AXIsProcessTrusted(), hotkeys.hookStatus != .eventTap, !recorder.isRecording {
+                lastKnownAXTrusted = true
+                eventTapActive = hotkeys.start()
+                if eventTapActive {
+                    permissionPollTimer?.invalidate()
+                    permissionPollTimer = nil
+                }
+            }
             populateMenu(menu)
         }
     }
@@ -301,7 +308,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 menu.addItem(item)
             }
             if !axOK {
-                let item = NSMenuItem(title: "! Grant Accessibility for Fn + Auto-Paste (Open Settings)", action: #selector(openAccessibilitySettings), keyEquivalent: "")
+                let item = NSMenuItem(title: "! Grant Accessibility (Upgrading? Remove & Re-add App)", action: #selector(openAccessibilitySettings), keyEquivalent: "")
                 item.target = self
                 menu.addItem(item)
             }
@@ -469,8 +476,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         promptForAPIKeys(isFirstRun: false)
     }
 
-    private func promptForAPIKeys(isFirstRun: Bool) {
+    private func presentFloatingAlert(_ alert: NSAlert) -> NSApplication.ModalResponse {
         NSApp.activate(ignoringOtherApps: true)
+        alert.layout()
+        alert.window.level = .floating
+        alert.window.collectionBehavior.insert(.moveToActiveSpace)
+        alert.window.center()
+        alert.window.makeKeyAndOrderFront(nil)
+        return alert.runModal()
+    }
+
+    private func promptForAPIKeys(isFirstRun: Bool) {
         let alert = NSAlert()
         alert.messageText = isFirstRun ? "Welcome to OmniType — Add Your Free API Key" : "Configure OmniType API Keys"
         alert.informativeText = "OmniType uses your own API key (saved locally with chmod 600 at ~/.config/omnitype/config.json). Add a free Gemini key (aistudio.google.com/apikey) and/or an optional Groq key (console.groq.com) for automatic failover."
@@ -500,7 +516,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         alert.accessoryView = stack
 
-        let response = alert.runModal()
+        let response = presentFloatingAlert(alert)
         if response == .alertFirstButtonReturn {
             let newGem = gemInput.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
             let newGroq = groqInput.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -545,7 +561,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func showFnConflictAlert(usage: AppleFnUsage) {
-        NSApp.activate(ignoringOtherApps: true)
         let alert = NSAlert()
         alert.alertStyle = .informational
         alert.messageText = "Globe / Fn Key Conflict Detected"
@@ -560,7 +575,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         alert.addButton(withTitle: "Switch to Right Option")
         alert.addButton(withTitle: "Keep Fn Anyway")
 
-        let response = alert.runModal()
+        let response = presentFloatingAlert(alert)
         switch response {
         case .alertFirstButtonReturn:
             ConfigStore.shared.config.dismissedFnConflictWarning = true
@@ -605,6 +620,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc private func openAccessibilitySettings() {
         let opts: NSDictionary = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true]
         AXIsProcessTrustedWithOptions(opts)
+        if hotkeys.hookStatus != .eventTap {
+            startPermissionWatch()
+        }
         if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
             NSWorkspace.shared.open(url)
         }

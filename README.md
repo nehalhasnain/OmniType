@@ -33,9 +33,9 @@ No Electron bloat. No multi-gigabyte local models. No 2,000-word weekly caps. Ru
 * **Works in every app** — Terminal (no accidental trailing newline!), Microsoft Word, Chrome/Safari/BrowserOS, VS Code, Notion, Mail, Slack.
 * **Clipboard-safe auto-paste** — saves your existing clipboard before pasting and restores it cleanly afterward.
 * **4 Built-In Dictation Modes:**
-  1. **Smart Clean** — removes filler words (`um`, `uh`), resolves self-corrections cleanly, fixes punctuation & technical terms.
-  2. **Any Language → Clean English** — speak naturally in Bangla, Hindi, Spanish, Arabic, Chinese, or mixed speech and paste crisp English.
-  3. **Fast Verbatim** — ~1.1s direct transcription via `gemini-3.5-transcribe` or Groq `whisper-large-v3-turbo`.
+  1. **Smart Clean** — transcribes in the spoken language's native script (no unwanted romanization), removes filler words (`um`, `uh`), resolves self-corrections cleanly, and fixes punctuation & technical terms.
+  2. **Any Language → Clean English** — speak naturally in Bangla, Hindi, Urdu, Spanish, Arabic, Chinese, or mixed speech and paste crisp English.
+  3. **Fast Verbatim** — ~1.1s direct native-script transcription via `gemini-3.5-transcribe` or Groq `whisper-large-v3-turbo`.
   4. **Terminal / Code Concise** — plain ASCII output tailored for CLI prompts.
 * **Automatic Model Failover** — cycles cleanly through `gemini-3.1-flash-lite` (`thinkingLevel: "minimal"`), `gemini-3.5-flash-lite`, `gemini-2.5-flash`, `gemini-3.5-transcribe`, and optional **Groq Whisper Large v3 Turbo**.
 * **Sleek Non-Activating Floating Pill HUD** — shows live audio waveform without stealing focus from your active app.
@@ -75,7 +75,7 @@ open /Applications/OmniType.app
    * Keys are stored **only on your Mac** at `~/.config/omnitype/config.json` with `chmod 600` (owner-only permissions).
 2. **Grant macOS permissions (one-time):**
    * **Microphone** — lets OmniType record while you hold `Fn`.
-   * **Accessibility** (*System Settings → Privacy & Security → Accessibility* → enable **OmniType**) — required for global `Fn` key detection and auto-paste (`Cmd+V`).
+   * **Accessibility** (*System Settings → Privacy & Security → Accessibility* → enable **OmniType**) — required for global `Fn` key detection and auto-paste (`Cmd+V`). Once granted, OmniType activates its keyboard hook automatically (no restart needed). *Upgrading from an older unsigned build? Click **OmniType** → **`-`** to remove the old entry → **`+`** to re-add `/Applications/OmniType.app`.*
 3. **Automatic Globe / `Fn` Key Conflict Check:** On first launch (and live in the menu bar), OmniType reads macOS's **"Press 🌐/Fn key to"** setting (`com.apple.HIToolbox` → `AppleFnUsageType`). If it is set to *Show Emoji & Symbols*, *Change Input Source*, or *Start Dictation*, OmniType prompts you with one-click options to open **System Settings → Keyboard** (set to **Do Nothing**) or switch your trigger key to **Right Option** (or **Right Command**).
 
 ---

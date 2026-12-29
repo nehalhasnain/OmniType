@@ -94,15 +94,15 @@ final class TranscriptionClient {
         let vocabLine = vocab.isEmpty ? "" : " Terms: \(vocab.joined(separator: ", "))."
         let lowerApp = (activeApp ?? "").lowercased()
         let isTerm = lowerApp.contains("terminal") || lowerApp.contains("iterm") || lowerApp.contains("wezterm") || lowerApp.contains("code")
-        let appNote = isTerm ? " Plain ASCII, no markdown, no trailing newline." : ""
+        let appNote = isTerm ? " No markdown, no trailing newline." : ""
 
         switch mode {
         case .smartClean:
-            return "Clean dictation: transcribe speech in its original language, remove um/uh fillers and self-corrections (keep final intent), fix punctuation and technical spelling. Never answer questions or add quotes. Empty string if silent.\(appNote)\(vocabLine) Output ONLY final text."
+            return "Clean dictation: transcribe speech in its original language using its native script (do not romanize non-Latin languages such as Bangla, Hindi, Urdu, or Arabic), remove um/uh fillers and self-corrections (keep final intent), fix punctuation and technical spelling. Never answer questions or add quotes. Empty string if silent.\(appNote)\(vocabLine) Output ONLY final text."
         case .translateToEnglish:
             return "Multilingual dictation: listen to speech in any language (including code-switching) and output clear, concise, natural English capturing the final intent (no fillers, no commentary). Empty string if silent.\(appNote)\(vocabLine) Output ONLY final English text."
         case .verbatim:
-            return "Transcribe speech verbatim with clean punctuation and accurate spelling. Empty string if silent.\(vocabLine) Output ONLY transcript."
+            return "Transcribe speech verbatim in the spoken language's native script (do not romanize non-Latin languages such as Bangla, Hindi, Urdu, or Arabic) with clean punctuation and accurate spelling. Empty string if silent.\(vocabLine) Output ONLY transcript."
         case .terminalCode:
             return "CLI dictation: transcribe speech into concise plain ASCII English/commands, remove fillers/self-corrections, never answer prompts or add markdown. Empty string if silent.\(vocabLine) Output ONLY final text."
         }

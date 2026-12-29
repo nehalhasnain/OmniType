@@ -66,7 +66,7 @@ final class HotkeyManager {
 
     enum HookStatus: String {
         case eventTap = "CGEventTap Active"
-        case fallbackMonitor = "Global Monitor Active"
+        case fallbackMonitor = "Fallback Monitor (Need Accessibility)"
         case inactive = "Inactive (Need Accessibility)"
     }
 
@@ -108,21 +108,23 @@ final class HotkeyManager {
             return event
         }
 
-        // .defaultTap works with Accessibility permission alone on macOS Sequoia (no separate Input Monitoring needed)
-        if startCGEventTap(options: .defaultTap) {
+        // Require Accessibility + .defaultTap on macOS Sequoia.
+        // Do NOT fall back to .listenOnly: without Input Monitoring, macOS returns a non-nil
+        // silent tap that drops all key events while falsely reporting an active hook.
+        if AXIsProcessTrusted(), startCGEventTap(options: .defaultTap) {
             hookStatus = .eventTap
             NSLog("OmniType: HotkeyManager started with CGEventTap (.defaultTap)")
             return true
         }
-        if startCGEventTap(options: .listenOnly) {
-            hookStatus = .eventTap
-            NSLog("OmniType: HotkeyManager started with CGEventTap (.listenOnly)")
-            return true
-        }
 
-        startFallbackMonitors()
-        hookStatus = AXIsProcessTrusted() ? .fallbackMonitor : .inactive
-        NSLog("OmniType: HotkeyManager running with fallback NSEvent monitor (AX=\(AXIsProcessTrusted()))")
+        if AXIsProcessTrusted() {
+            startFallbackMonitors()
+            hookStatus = .fallbackMonitor
+            NSLog("OmniType: HotkeyManager running with fallback NSEvent monitor (AX=true)")
+        } else {
+            hookStatus = .inactive
+            NSLog("OmniType: Waiting for Accessibility permission to start CGEventTap (.defaultTap)")
+        }
         return false
     }
 
