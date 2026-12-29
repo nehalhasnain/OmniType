@@ -29,7 +29,7 @@ No Electron bloat. No multi-gigabyte local models. No 2,000-word weekly caps. Ru
 
 ## Features
 
-* **Hold `Fn` to talk, release to paste** — or **double-tap `Fn`** for hands-free continuous dictation (press `Esc` anytime to cancel). Automatically cancels if you press `Fn + Arrow/F-key` shortcuts.
+* **Hold `Fn` to talk, release to paste** — or **double-tap `Fn`** for hands-free continuous dictation (press `Esc` anytime to cancel). Automatically cancels if you press `Fn + Arrow/F-key` shortcuts, and checks macOS's "Press 🌐/Fn key to" setting on first run so Emoji Picker, Input Source switching, or Apple Dictation won't collide silently.
 * **Works in every app** — Terminal (no accidental trailing newline!), Microsoft Word, Chrome/Safari/BrowserOS, VS Code, Notion, Mail, Slack.
 * **Clipboard-safe auto-paste** — saves your existing clipboard before pasting and restores it cleanly afterward.
 * **4 Built-In Dictation Modes:**
@@ -76,7 +76,7 @@ open /Applications/OmniType.app
 2. **Grant macOS permissions (one-time):**
    * **Microphone** — lets OmniType record while you hold `Fn`.
    * **Accessibility** (*System Settings → Privacy & Security → Accessibility* → enable **OmniType**) — required for global `Fn` key detection and auto-paste (`Cmd+V`).
-3. **Optional Keyboard Tip:** If tapping `Fn` opens the macOS Emoji picker, set **System Settings → Keyboard → "Press 🌐/Fn key to"** to **Do Nothing** (or switch OmniType's trigger key to **Right Option** or **Right Command** in the menu bar).
+3. **Automatic Globe / `Fn` Key Conflict Check:** On first launch (and live in the menu bar), OmniType reads macOS's **"Press 🌐/Fn key to"** setting (`com.apple.HIToolbox` → `AppleFnUsageType`). If it is set to *Show Emoji & Symbols*, *Change Input Source*, or *Start Dictation*, OmniType prompts you with one-click options to open **System Settings → Keyboard** (set to **Do Nothing**) or switch your trigger key to **Right Option** (or **Right Command**).
 
 ---
 

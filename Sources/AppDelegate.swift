@@ -8,8 +8,9 @@ struct HistoryEntry {
     let date: Date
 }
 
-final class AppDelegate: NSObject, NSApplicationDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var statusItem: NSStatusItem!
+    private let statusMenu = NSMenu()
     private let recorder = AudioRecorder()
     private let hotkeys = HotkeyManager()
     private let hud = FloatingHUD()
@@ -25,6 +26,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NSApp.setActivationPolicy(.accessory)
 
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+        statusMenu.delegate = self
+        statusItem.menu = statusMenu
         updateStatusIcon(state: .idle)
 
         setupRecorder()
@@ -42,10 +45,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         rebuildMenu()
 
-        // Friendly first-run onboarding if no API key is configured yet
+        // Friendly first-run onboarding: API key first, then check macOS Globe/Fn key conflicts
         if !ConfigStore.shared.config.hasAnyKey {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
                 self?.promptForAPIKeys(isFirstRun: true)
+            }
+        } else {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in
+                self?.checkFnKeyConflictIfNeeded()
             }
         }
     }
@@ -248,8 +255,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     // MARK: - Menu Construction
 
+    func menuWillOpen(_ menu: NSMenu) {
+        if menu === statusMenu {
+            populateMenu(menu)
+        }
+    }
+
     private func rebuildMenu() {
-        let menu = NSMenu()
+        populateMenu(statusMenu)
+    }
+
+    private func populateMenu(_ menu: NSMenu) {
+        menu.removeAllItems()
         let cfg = ConfigStore.shared.config
 
         let header = NSMenuItem(title: "OmniType • Hold \(cfg.triggerKey.shortName) or Double-Tap \(cfg.triggerKey.shortName)", action: nil, keyEquivalent: "")
@@ -268,8 +285,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let micOK = AVCaptureDevice.authorizationStatus(for: .audio) == .authorized
         let axOK = AXIsProcessTrusted()
         let keyOK = cfg.hasAnyKey
+        let fnUsage = AppleFnUsage.current()
+        let fnConflict = (cfg.triggerKey == .fnGlobe) && fnUsage.isConflicting
 
-        if !micOK || !axOK || !keyOK {
+        if !micOK || !axOK || !keyOK || fnConflict {
             menu.addItem(NSMenuItem.separator())
             if !keyOK {
                 let item = NSMenuItem(title: "! Set Free Gemini / Groq API Key...", action: #selector(openAPIKeyDialog), keyEquivalent: "")
@@ -283,6 +302,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
             if !axOK {
                 let item = NSMenuItem(title: "! Grant Accessibility for Fn + Auto-Paste (Open Settings)", action: #selector(openAccessibilitySettings), keyEquivalent: "")
+                item.target = self
+                menu.addItem(item)
+            }
+            if fnConflict {
+                let item = NSMenuItem(title: "! Fn Key Clash: \(fnUsage.shortLabel) (Fix...)", action: #selector(openFnConflictPrompt), keyEquivalent: "")
                 item.target = self
                 menu.addItem(item)
             }
@@ -383,8 +407,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let quitItem = NSMenuItem(title: "Quit OmniType", action: #selector(quitApp), keyEquivalent: "q")
         quitItem.target = self
         menu.addItem(quitItem)
-
-        statusItem.menu = menu
     }
 
     // MARK: - Actions
@@ -404,6 +426,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         hotkeys.triggerKey = key
         updateStatusIcon(state: .idle)
         rebuildMenu()
+
+        if key == .fnGlobe {
+            checkFnKeyConflictIfNeeded()
+        }
     }
 
     @objc private func selectModel(_ sender: NSMenuItem) {
@@ -490,6 +516,77 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         } else if response == .alertSecondButtonReturn {
             if let url = URL(string: "https://aistudio.google.com/apikey") {
                 NSWorkspace.shared.open(url)
+            }
+        }
+
+        if isFirstRun && response != .alertSecondButtonReturn {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
+                self?.checkFnKeyConflictIfNeeded()
+            }
+        }
+    }
+
+    private func checkFnKeyConflictIfNeeded() {
+        let cfg = ConfigStore.shared.config
+        guard cfg.triggerKey == .fnGlobe, !cfg.dismissedFnConflictWarning else { return }
+        let fnUsage = AppleFnUsage.current()
+        guard fnUsage.isConflicting else { return }
+        showFnConflictAlert(usage: fnUsage)
+    }
+
+    @objc private func openFnConflictPrompt() {
+        let fnUsage = AppleFnUsage.current()
+        guard fnUsage.isConflicting else {
+            hud.showSuccess(text: "Globe/Fn key is set to Do Nothing")
+            rebuildMenu()
+            return
+        }
+        showFnConflictAlert(usage: fnUsage)
+    }
+
+    private func showFnConflictAlert(usage: AppleFnUsage) {
+        NSApp.activate(ignoringOtherApps: true)
+        let alert = NSAlert()
+        alert.alertStyle = .informational
+        alert.messageText = "Globe / Fn Key Conflict Detected"
+        alert.informativeText = """
+        \(usage.conflictDescription)
+
+        For the cleanest experience, either:
+        • Open System Settings → Keyboard and set "Press 🌐/Fn key to" to "Do Nothing", or
+        • Switch OmniType's trigger key to Right Option.
+        """
+        alert.addButton(withTitle: "Open Keyboard Settings")
+        alert.addButton(withTitle: "Switch to Right Option")
+        alert.addButton(withTitle: "Keep Fn Anyway")
+
+        let response = alert.runModal()
+        switch response {
+        case .alertFirstButtonReturn:
+            ConfigStore.shared.config.dismissedFnConflictWarning = true
+            ConfigStore.shared.save()
+            openKeyboardSettings()
+        case .alertSecondButtonReturn:
+            ConfigStore.shared.config.triggerKey = .rightOption
+            ConfigStore.shared.save()
+            hotkeys.triggerKey = .rightOption
+            updateStatusIcon(state: .idle)
+            hud.showSuccess(text: "Trigger switched to Right Option")
+        default:
+            ConfigStore.shared.config.dismissedFnConflictWarning = true
+            ConfigStore.shared.save()
+        }
+        rebuildMenu()
+    }
+
+    private func openKeyboardSettings() {
+        let urls = [
+            "x-apple.systempreferences:com.apple.Keyboard-Settings.extension",
+            "x-apple.systempreferences:com.apple.preference.keyboard"
+        ]
+        for raw in urls {
+            if let url = URL(string: raw), NSWorkspace.shared.open(url) {
+                return
             }
         }
     }

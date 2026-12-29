@@ -1,6 +1,63 @@
 import Cocoa
 import Carbon.HIToolbox
 
+enum AppleFnUsage: Equatable {
+    case doNothing
+    case changeInputSource
+    case showEmojiAndSymbols
+    case startDictation
+    case systemDefaultUnset
+    case other(Int)
+
+    static func current() -> AppleFnUsage {
+        let domain = "com.apple.HIToolbox" as CFString
+        let key = "AppleFnUsageType" as CFString
+        CFPreferencesAppSynchronize(domain)
+        guard let raw = CFPreferencesCopyAppValue(key, domain) as? NSNumber else {
+            return .systemDefaultUnset
+        }
+        switch raw.intValue {
+        case 0: return .doNothing
+        case 1: return .changeInputSource
+        case 2: return .showEmojiAndSymbols
+        case 3: return .startDictation
+        default: return .other(raw.intValue)
+        }
+    }
+
+    var isConflicting: Bool {
+        self != .doNothing
+    }
+
+    var shortLabel: String {
+        switch self {
+        case .doNothing: return "Do Nothing"
+        case .changeInputSource: return "Change Input Source"
+        case .showEmojiAndSymbols: return "Show Emoji & Symbols"
+        case .startDictation: return "Start Dictation"
+        case .systemDefaultUnset: return "macOS Default (Emoji / Input)"
+        case .other(let code): return "System Action (\(code))"
+        }
+    }
+
+    var conflictDescription: String {
+        switch self {
+        case .changeInputSource:
+            return "Your Mac's \"Press 🌐/Fn key to\" setting is currently \"Change Input Source\". Using Fn for dictation can switch keyboard layouts or pop up the input switcher at the same time."
+        case .showEmojiAndSymbols:
+            return "Your Mac's \"Press 🌐/Fn key to\" setting is currently \"Show Emoji & Symbols\". Tapping or releasing Fn can open the Emoji picker over your text field."
+        case .startDictation:
+            return "Your Mac's \"Press 🌐/Fn key to\" setting is currently \"Start Dictation\" (press Fn twice), which clashes directly with OmniType's double-tap Fn hands-free mode."
+        case .systemDefaultUnset:
+            return "Your Mac's \"Press 🌐/Fn key to\" setting is still on the macOS default (usually Emoji & Symbols or Change Input Source), which can trigger alongside OmniType when you tap or hold Fn."
+        case .other:
+            return "Your Mac has a system action assigned to the Globe/Fn key, which can trigger alongside OmniType."
+        case .doNothing:
+            return ""
+        }
+    }
+}
+
 final class HotkeyManager {
     enum RecordingKind {
         case pushToTalk

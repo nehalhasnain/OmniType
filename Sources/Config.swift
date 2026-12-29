@@ -76,6 +76,7 @@ struct AppConfig: Codable {
     var restoreClipboard: Bool
     var playSounds: Bool
     var customVocabulary: [String]
+    var dismissedFnConflictWarning: Bool
 
     static let defaultVocabulary: [String] = [
         "OmniType",
@@ -95,8 +96,45 @@ struct AppConfig: Codable {
             modelPreference: .autoFailover,
             restoreClipboard: true,
             playSounds: true,
-            customVocabulary: defaultVocabulary
+            customVocabulary: defaultVocabulary,
+            dismissedFnConflictWarning: false
         )
+    }
+
+    init(
+        geminiApiKey: String,
+        groqApiKey: String,
+        mode: DictationMode,
+        triggerKey: TriggerKey,
+        modelPreference: ModelPreference,
+        restoreClipboard: Bool,
+        playSounds: Bool,
+        customVocabulary: [String],
+        dismissedFnConflictWarning: Bool = false
+    ) {
+        self.geminiApiKey = geminiApiKey
+        self.groqApiKey = groqApiKey
+        self.mode = mode
+        self.triggerKey = triggerKey
+        self.modelPreference = modelPreference
+        self.restoreClipboard = restoreClipboard
+        self.playSounds = playSounds
+        self.customVocabulary = customVocabulary
+        self.dismissedFnConflictWarning = dismissedFnConflictWarning
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let def = AppConfig.defaultConfig()
+        self.geminiApiKey = try c.decodeIfPresent(String.self, forKey: .geminiApiKey) ?? def.geminiApiKey
+        self.groqApiKey = try c.decodeIfPresent(String.self, forKey: .groqApiKey) ?? def.groqApiKey
+        self.mode = try c.decodeIfPresent(DictationMode.self, forKey: .mode) ?? def.mode
+        self.triggerKey = try c.decodeIfPresent(TriggerKey.self, forKey: .triggerKey) ?? def.triggerKey
+        self.modelPreference = try c.decodeIfPresent(ModelPreference.self, forKey: .modelPreference) ?? def.modelPreference
+        self.restoreClipboard = try c.decodeIfPresent(Bool.self, forKey: .restoreClipboard) ?? def.restoreClipboard
+        self.playSounds = try c.decodeIfPresent(Bool.self, forKey: .playSounds) ?? def.playSounds
+        self.customVocabulary = try c.decodeIfPresent([String].self, forKey: .customVocabulary) ?? def.customVocabulary
+        self.dismissedFnConflictWarning = try c.decodeIfPresent(Bool.self, forKey: .dismissedFnConflictWarning) ?? def.dismissedFnConflictWarning
     }
 
     var hasAnyKey: Bool {
