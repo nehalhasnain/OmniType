@@ -18,11 +18,11 @@ enum PasteHelper {
         pasteboard.setString(text, forType: .string)
         let injectedChangeCount = pasteboard.changeCount
 
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.045) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.020) {
             sendCommandV()
 
             guard restoreClipboard, !savedTypesAndData.isEmpty else { return }
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.30) {
                 if pasteboard.changeCount == injectedChangeCount {
                     pasteboard.clearContents()
                     let restoredItem = NSPasteboardItem()

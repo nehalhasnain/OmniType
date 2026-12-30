@@ -9,7 +9,7 @@ enum DictationMode: String, CaseIterable, Codable {
     var title: String {
         switch self {
         case .smartClean: return "Smart Clean (Polish & Remove Fillers)"
-        case .translateToEnglish: return "Any Language -> Clean English"
+        case .translateToEnglish: return "Any Language -> Clean English (Cloud)"
         case .verbatim: return "Fast Verbatim (Direct Speech)"
         case .terminalCode: return "Terminal / Code Concise"
         }
@@ -48,6 +48,7 @@ enum TriggerKey: String, CaseIterable, Codable {
 }
 
 enum ModelPreference: String, CaseIterable, Codable {
+    case localTinyASR = "local-tinyasr"
     case autoFailover = "auto"
     case groqTurbo = "groq-whisper-turbo"
     case gemini31FlashLite = "gemini-3.1-flash-lite"
@@ -57,13 +58,18 @@ enum ModelPreference: String, CaseIterable, Codable {
 
     var title: String {
         switch self {
-        case .autoFailover: return "Auto (Fastest Gemini + Auto-Failover)"
-        case .groqTurbo: return "Groq Whisper Large v3 Turbo (Sub-Second)"
-        case .gemini31FlashLite: return "Gemini 3.1 Flash-Lite (Best Cleanup)"
-        case .gemini25Flash: return "Gemini 2.5 Flash (Fast Multimodal)"
-        case .gemini35Transcribe: return "Gemini 3.5 Transcribe (Fastest Raw STT)"
-        case .gemini35FlashLite: return "Gemini 3.5 Flash-Lite (Backup)"
+        case .localTinyASR: return "Local Offline (TinyASR — Free, Private, No API Key)"
+        case .autoFailover: return "Cloud Auto (Fastest Gemini + Auto-Failover)"
+        case .groqTurbo: return "Cloud Groq Whisper Large v3 Turbo (Sub-Second)"
+        case .gemini31FlashLite: return "Cloud Gemini 3.1 Flash-Lite (Best Cleanup)"
+        case .gemini25Flash: return "Cloud Gemini 2.5 Flash (Fast Multimodal)"
+        case .gemini35Transcribe: return "Cloud Gemini 3.5 Transcribe (Fastest Raw STT)"
+        case .gemini35FlashLite: return "Cloud Gemini 3.5 Flash-Lite (Backup)"
         }
+    }
+
+    var isLocal: Bool {
+        self == .localTinyASR
     }
 }
 
@@ -73,6 +79,8 @@ struct AppConfig: Codable {
     var mode: DictationMode
     var triggerKey: TriggerKey
     var modelPreference: ModelPreference
+    var localLanguage: String
+    var livePreviewInHUD: Bool
     var restoreClipboard: Bool
     var playSounds: Bool
     var customVocabulary: [String]
@@ -89,13 +97,23 @@ struct AppConfig: Codable {
         "CLI"
     ]
 
+    static var defaultLivePreviewInHUD: Bool {
+        #if arch(x86_64)
+        return false
+        #else
+        return true
+        #endif
+    }
+
     static func defaultConfig() -> AppConfig {
         AppConfig(
             geminiApiKey: "",
             groqApiKey: "",
-            mode: .smartClean,
+            mode: .verbatim,
             triggerKey: .fnGlobe,
-            modelPreference: .autoFailover,
+            modelPreference: .localTinyASR,
+            localLanguage: "auto",
+            livePreviewInHUD: defaultLivePreviewInHUD,
             restoreClipboard: true,
             playSounds: true,
             customVocabulary: defaultVocabulary,
@@ -111,6 +129,8 @@ struct AppConfig: Codable {
         mode: DictationMode,
         triggerKey: TriggerKey,
         modelPreference: ModelPreference,
+        localLanguage: String = "auto",
+        livePreviewInHUD: Bool = true,
         restoreClipboard: Bool,
         playSounds: Bool,
         customVocabulary: [String],
@@ -123,6 +143,8 @@ struct AppConfig: Codable {
         self.mode = mode
         self.triggerKey = triggerKey
         self.modelPreference = modelPreference
+        self.localLanguage = localLanguage
+        self.livePreviewInHUD = livePreviewInHUD
         self.restoreClipboard = restoreClipboard
         self.playSounds = playSounds
         self.customVocabulary = customVocabulary
@@ -139,6 +161,8 @@ struct AppConfig: Codable {
         self.mode = try c.decodeIfPresent(DictationMode.self, forKey: .mode) ?? def.mode
         self.triggerKey = try c.decodeIfPresent(TriggerKey.self, forKey: .triggerKey) ?? def.triggerKey
         self.modelPreference = try c.decodeIfPresent(ModelPreference.self, forKey: .modelPreference) ?? def.modelPreference
+        self.localLanguage = try c.decodeIfPresent(String.self, forKey: .localLanguage) ?? def.localLanguage
+        self.livePreviewInHUD = try c.decodeIfPresent(Bool.self, forKey: .livePreviewInHUD) ?? def.livePreviewInHUD
         self.restoreClipboard = try c.decodeIfPresent(Bool.self, forKey: .restoreClipboard) ?? def.restoreClipboard
         self.playSounds = try c.decodeIfPresent(Bool.self, forKey: .playSounds) ?? def.playSounds
         self.customVocabulary = try c.decodeIfPresent([String].self, forKey: .customVocabulary) ?? def.customVocabulary
@@ -150,6 +174,13 @@ struct AppConfig: Codable {
     var hasAnyKey: Bool {
         !geminiApiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
         !groqApiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    var isReadyToTranscribe: Bool {
+        if modelPreference.isLocal {
+            return LocalModelManager.shared.hasReadyLocalModel
+        }
+        return hasAnyKey || LocalModelManager.shared.hasReadyLocalModel
     }
 }
 

@@ -20,8 +20,12 @@ final class TranscriptionClient {
         self.session = URLSession(configuration: cfg)
     }
 
-    /// Pre-warms TCP + TLS + HTTP/2 connection while the user is speaking so release-to-paste is ~300ms faster.
-    func prewarmConnection(preference: ModelPreference, hasGroqKey: Bool) {
+    /// Pre-warms TCP + TLS + HTTP/2 connection (or local TinyASR model) while the user starts speaking.
+    func prewarmConnection(preference: ModelPreference, hasGroqKey: Bool, localLanguage: String = "auto") {
+        if preference.isLocal {
+            TinyASREngine.shared.prewarm(languageMode: localLanguage)
+            return
+        }
         let host = (preference == .groqTurbo && hasGroqKey)
             ? "https://api.groq.com/"
             : "https://generativelanguage.googleapis.com/"
@@ -70,7 +74,7 @@ final class TranscriptionClient {
                 ModelSpec(id: "gemini-3.1-flash-lite", thinking: .levelMinimal),
                 ModelSpec(id: "gemini-2.5-flash", thinking: .budgetZero)
             ]
-        case .autoFailover, .groqTurbo:
+        case .localTinyASR, .autoFailover, .groqTurbo:
             switch mode {
             case .verbatim:
                 return [
@@ -114,11 +118,35 @@ final class TranscriptionClient {
         activeApp: String?,
         completion: @escaping (Result<TranscriptionResult, Error>) -> Void
     ) {
+        // Local offline engine: zero API key required.
+        if config.modelPreference.isLocal {
+            TinyASREngine.shared.transcribeAudioFile(
+                url: audioURL,
+                languageMode: config.localLanguage,
+                mode: config.mode,
+                activeApp: activeApp,
+                vocab: config.customVocabulary,
+                completion: completion
+            )
+            return
+        }
+
         let geminiKey = config.geminiApiKey.trimmingCharacters(in: .whitespacesAndNewlines)
         let groqKey = config.groqApiKey.trimmingCharacters(in: .whitespacesAndNewlines)
 
         guard !geminiKey.isEmpty || !groqKey.isEmpty else {
-            completion(.failure(NSError(domain: "OmniType.API", code: 401, userInfo: [NSLocalizedDescriptionKey: "No API key configured. Add a free Gemini or Groq API key in the menu."])))
+            if LocalModelManager.shared.hasReadyLocalModel {
+                TinyASREngine.shared.transcribeAudioFile(
+                    url: audioURL,
+                    languageMode: config.localLanguage,
+                    mode: config.mode,
+                    activeApp: activeApp,
+                    vocab: config.customVocabulary,
+                    completion: completion
+                )
+                return
+            }
+            completion(.failure(NSError(domain: "OmniType.API", code: 401, userInfo: [NSLocalizedDescriptionKey: "No API key or offline model configured. Download offline TinyASR models or add a Gemini/Groq API key in the menu."])))
             return
         }
 
@@ -146,10 +174,13 @@ final class TranscriptionClient {
                 case .success(let res):
                     completion(.success(res))
                 case .failure(let err):
-                    // Auto-failover to Gemini if user also has a Gemini key
+                    // Auto-failover to Gemini if user also has a Gemini key, else offline TinyASR if installed
                     if !geminiKey.isEmpty, let self = self {
                         NSLog("OmniType: Groq failed (\(err.localizedDescription)), failing over to Gemini")
                         self.callGeminiChain(audioURL: audioURL, audioData: audioData, geminiKey: geminiKey, config: config, activeApp: activeApp, overallStart: overallStart, completion: completion)
+                    } else if LocalModelManager.shared.hasReadyLocalModel {
+                        NSLog("OmniType: Groq failed (\(err.localizedDescription)), falling back to local TinyASR")
+                        TinyASREngine.shared.transcribeAudioFile(url: audioURL, languageMode: config.localLanguage, mode: config.mode, activeApp: activeApp, vocab: config.customVocabulary, completion: completion)
                     } else {
                         completion(.failure(err))
                     }
@@ -163,10 +194,13 @@ final class TranscriptionClient {
             case .success(let res):
                 completion(.success(res))
             case .failure(let err):
-                // Auto-failover to Groq if user configured a Groq key as backup
+                // Auto-failover to Groq if user configured a Groq key as backup, else offline TinyASR if installed
                 if !groqKey.isEmpty, let self = self {
                     NSLog("OmniType: Gemini failed (\(err.localizedDescription)), failing over to Groq")
                     self.callGroqWhisper(audioData: audioData, filename: audioURL.lastPathComponent, groqKey: groqKey, mode: config.mode, vocab: config.customVocabulary, overallStart: overallStart, completion: completion)
+                } else if LocalModelManager.shared.hasReadyLocalModel {
+                    NSLog("OmniType: Gemini failed (\(err.localizedDescription)), falling back to local TinyASR")
+                    TinyASREngine.shared.transcribeAudioFile(url: audioURL, languageMode: config.localLanguage, mode: config.mode, activeApp: activeApp, vocab: config.customVocabulary, completion: completion)
                 } else {
                     completion(.failure(err))
                 }
@@ -207,9 +241,10 @@ final class TranscriptionClient {
             appendField("prompt", vocab.joined(separator: ", "))
         }
 
+        let audioMime = filename.lowercased().hasSuffix(".wav") ? "audio/wav" : "audio/mp4"
         body.append("--\(boundary)\r\n".data(using: .utf8)!)
         body.append("Content-Disposition: form-data; name=\"file\"; filename=\"\(filename)\"\r\n".data(using: .utf8)!)
-        body.append("Content-Type: audio/mp4\r\n\r\n".data(using: .utf8)!)
+        body.append("Content-Type: \(audioMime)\r\n\r\n".data(using: .utf8)!)
         body.append(audioData)
         body.append("\r\n--\(boundary)--\r\n".data(using: .utf8)!)
 

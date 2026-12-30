@@ -17,6 +17,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private var recentHistory: [HistoryEntry] = []
     private var isProcessing = false
+    private var activeRecordingIsLocal = false
     private var activeAppAtRecordStart: String?
     private var eventTapActive = false
     private var lastKnownAXTrusted = false
@@ -47,10 +48,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         rebuildMenu()
 
-        // Friendly first-run onboarding: API key first, then check macOS Globe/Fn key conflicts
-        if !ConfigStore.shared.config.hasAnyKey {
+        let cfg = ConfigStore.shared.config
+        if cfg.modelPreference.isLocal && LocalModelManager.shared.hasReadyLocalModel {
+            TinyASREngine.shared.prewarm(languageMode: cfg.localLanguage)
+        }
+
+        // First-run onboarding: offer offline TinyASR (no API key) or optional Cloud API keys.
+        if !cfg.isReadyToTranscribe {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
-                self?.promptForAPIKeys(isFirstRun: true)
+                self?.promptFirstRunSetup()
             }
         } else {
             handlePostUpdateCheck()
@@ -67,6 +73,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         updateCheckTimer?.invalidate()
         hotkeys.stop()
         recorder.stopAndDiscard()
+        TinyASREngine.shared.unloadAllModels()
     }
 
     private enum IconState {
@@ -92,7 +99,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         } else {
             button.title = (state == .recording) ? "REC" : "OT"
         }
-        button.toolTip = "OmniType — \(ConfigStore.shared.config.mode.title) (\(ConfigStore.shared.config.triggerKey.shortName))"
+        let cfg = ConfigStore.shared.config
+        let engineLabel = cfg.modelPreference.isLocal ? "Local \(localLanguageBadge(cfg.localLanguage))" : cfg.mode.shortBadge
+        button.toolTip = "OmniType — \(engineLabel) (\(cfg.triggerKey.shortName))"
+    }
+
+    private func localLanguageBadge(_ lang: String) -> String {
+        if lang == "auto" {
+            let langs = LocalModelManager.shared.installedLanguages
+            if langs.count > 1 {
+                return "AUTO"
+            }
+            return (langs.first ?? "en").uppercased()
+        }
+        return lang.uppercased()
     }
 
     private func setupRecorder() {
@@ -137,15 +157,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         guard !isProcessing else { return }
         if recorder.isRecording {
             if kind == .handsFree {
-                let key = ConfigStore.shared.config.triggerKey.shortName
-                hud.showListening(text: "Hands-free (\(key) to stop)")
+                hud.showListeningMinimal()
             }
             return
         }
 
         let cfg = ConfigStore.shared.config
-        guard cfg.hasAnyKey else {
-            hud.showWarning(text: "Add API key in OmniType menu")
+        let useLocal = cfg.modelPreference.isLocal || (!cfg.hasAnyKey && LocalModelManager.shared.hasReadyLocalModel)
+
+        if useLocal {
+            guard LocalModelManager.shared.hasReadyLocalModel else {
+                hud.showWarning(text: "Download offline models in OmniType menu")
+                hotkeys.notifyRecordingEndedExternally()
+                return
+            }
+        } else if !cfg.hasAnyKey {
+            hud.showWarning(text: "Download offline models or add API key")
             hotkeys.notifyRecordingEndedExternally()
             return
         }
@@ -159,24 +186,50 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
 
             self.activeAppAtRecordStart = NSWorkspace.shared.frontmostApplication?.localizedName
-            TranscriptionClient.shared.prewarmConnection(
-                preference: cfg.modelPreference,
-                hasGroqKey: !cfg.groqApiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            )
+            self.activeRecordingIsLocal = useLocal
+
+            if useLocal {
+                if cfg.livePreviewInHUD {
+                    TinyASREngine.shared.startLiveSession(
+                        languageMode: cfg.localLanguage,
+                        vocab: cfg.customVocabulary
+                    ) { [weak self] preview, lang in
+                        guard let self = self, self.recorder.isRecording else { return }
+                        self.hud.updateLiveTranscript(preview, language: lang)
+                    }
+                    self.recorder.onPCMChunk = { samples in
+                        TinyASREngine.shared.pushLiveAudio(samples)
+                    }
+                } else {
+                    TinyASREngine.shared.startFastPipeline(
+                        languageMode: cfg.localLanguage,
+                        vocab: cfg.customVocabulary
+                    )
+                    self.recorder.onPCMChunk = { samples in
+                        TinyASREngine.shared.pushFastPipelineAudio(samples)
+                    }
+                }
+            } else {
+                self.recorder.onPCMChunk = nil
+                TranscriptionClient.shared.prewarmConnection(
+                    preference: cfg.modelPreference,
+                    hasGroqKey: !cfg.groqApiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                    localLanguage: cfg.localLanguage
+                )
+            }
+
             do {
                 try self.recorder.startRecording()
                 self.updateStatusIcon(state: .recording)
                 if cfg.playSounds {
                     NSSound(named: "Tink")?.play()
                 }
-                let badge = cfg.mode.shortBadge
-                if kind == .handsFree {
-                    let key = cfg.triggerKey.shortName
-                    self.hud.showListening(text: "Hands-free (\(key) to stop)")
-                } else {
-                    self.hud.showListening(text: "Listening • \(badge)")
-                }
+                self.hud.showListeningMinimal()
             } catch {
+                if useLocal {
+                    TinyASREngine.shared.cancelLiveSession()
+                }
+                self.recorder.onPCMChunk = nil
                 self.hud.showWarning(text: "Mic error")
                 self.hotkeys.notifyRecordingEndedExternally()
             }
@@ -184,20 +237,33 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func cancelRecording() {
+        recorder.onPCMChunk = nil
         recorder.stopAndDiscard()
+        if activeRecordingIsLocal {
+            TinyASREngine.shared.cancelLiveSession()
+            activeRecordingIsLocal = false
+        }
         hud.hideImmediately()
         updateStatusIcon(state: .idle)
     }
 
     private func finishRecordingAndTranscribe() {
-        guard let result = recorder.stopRecording() else {
+        let wasLocal = activeRecordingIsLocal
+        activeRecordingIsLocal = false
+        recorder.onPCMChunk = nil
+
+        guard let recorded = recorder.stopRecording(writeWAVFile: !wasLocal) else {
+            if wasLocal { TinyASREngine.shared.cancelLiveSession() }
             hud.hideImmediately()
             updateStatusIcon(state: .idle)
             return
         }
 
-        guard result.duration >= 0.25, result.hadSpeech else {
-            try? FileManager.default.removeItem(at: result.url)
+        guard recorded.duration >= 0.25, recorded.hadSpeech else {
+            if wasLocal { TinyASREngine.shared.cancelLiveSession() }
+            if let url = recorded.wavURL {
+                try? FileManager.default.removeItem(at: url)
+            }
             hud.hideImmediately()
             updateStatusIcon(state: .idle)
             return
@@ -205,17 +271,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         isProcessing = true
         updateStatusIcon(state: .transcribing)
-        hud.showTranscribing(text: "Transcribing...")
+        hud.showFinalizingMinimal()
 
         let cfg = ConfigStore.shared.config
         let targetApp = activeAppAtRecordStart
 
-        TranscriptionClient.shared.transcribe(
-            audioURL: result.url,
-            config: cfg,
-            activeApp: targetApp
-        ) { [weak self] apiResult in
-            try? FileManager.default.removeItem(at: result.url)
+        let handleResult: (Result<TranscriptionResult, Error>) -> Void = { [weak self] apiResult in
+            if let url = recorded.wavURL {
+                try? FileManager.default.removeItem(at: url)
+            }
 
             DispatchQueue.main.async {
                 guard let self = self else { return }
@@ -235,7 +299,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                         if cfg.playSounds {
                             NSSound(named: "Pop")?.play()
                         }
-                        self.hud.showSuccess(text: String(format: "Pasted (%.1fs)", res.latencySeconds))
+                        self.hud.showPastedMinimal()
                     } else {
                         NSPasteboard.general.clearContents()
                         NSPasteboard.general.setString(res.text, forType: .string)
@@ -244,9 +308,36 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
                 case .failure(let error):
                     NSLog("OmniType error: \(error.localizedDescription)")
-                    self.hud.showWarning(text: "API error — check menu")
+                    self.hud.showWarning(text: wasLocal ? "Local ASR error — check menu" : "API error — check menu")
                 }
             }
+        }
+
+        if wasLocal {
+            if cfg.livePreviewInHUD {
+                TinyASREngine.shared.finishLiveSession(
+                    mode: cfg.mode,
+                    activeApp: targetApp,
+                    vocab: cfg.customVocabulary,
+                    completion: handleResult
+                )
+            } else {
+                TinyASREngine.shared.finishFastPipeline(
+                    mode: cfg.mode,
+                    activeApp: targetApp,
+                    vocab: cfg.customVocabulary,
+                    completion: handleResult
+                )
+            }
+        } else if let wavURL = recorded.wavURL {
+            TranscriptionClient.shared.transcribe(
+                audioURL: wavURL,
+                config: cfg,
+                activeApp: targetApp,
+                completion: handleResult
+            )
+        } else {
+            handleResult(.failure(NSError(domain: "OmniType.Audio", code: 3, userInfo: [NSLocalizedDescriptionKey: "Failed to save temporary WAV audio."])))
         }
     }
 
@@ -281,10 +372,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func populateMenu(_ menu: NSMenu) {
         menu.removeAllItems()
         let cfg = ConfigStore.shared.config
+        let modelMgr = LocalModelManager.shared
 
         let header = NSMenuItem(title: "OmniType • Hold \(cfg.triggerKey.shortName) or Double-Tap \(cfg.triggerKey.shortName)", action: nil, keyEquivalent: "")
         header.isEnabled = false
         menu.addItem(header)
+
+        let engineSummary: String
+        if cfg.modelPreference.isLocal {
+            let langDesc = cfg.localLanguage == "auto"
+                ? "Auto (\(modelMgr.installedLanguages.map { $0.uppercased() }.joined(separator: "+")))"
+                : modelMgr.displayName(forLanguage: cfg.localLanguage)
+            engineSummary = "Engine: Local Offline TinyASR • \(langDesc)"
+        } else {
+            engineSummary = "Engine: \(cfg.modelPreference.title)"
+        }
+        let engineInfo = NSMenuItem(title: engineSummary, action: nil, keyEquivalent: "")
+        engineInfo.isEnabled = false
+        menu.addItem(engineInfo)
 
         let hookInfo = NSMenuItem(title: "Keyboard Hook: \(hotkeys.hookStatus.rawValue)", action: nil, keyEquivalent: "")
         hookInfo.isEnabled = false
@@ -297,20 +402,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         let micOK = AVCaptureDevice.authorizationStatus(for: .audio) == .authorized
         let axOK = AXIsProcessTrusted()
-        let keyOK = cfg.hasAnyKey
+        let localReady = modelMgr.hasReadyLocalModel
+        let needsLocalModels = cfg.modelPreference.isLocal && !localReady
+        let needsCloudKey = !cfg.modelPreference.isLocal && !cfg.hasAnyKey && !localReady
         let fnUsage = AppleFnUsage.current()
         let fnConflict = (cfg.triggerKey == .fnGlobe) && fnUsage.isConflicting
         let pendingUpdate = UpdateManager.shared.availableUpdate
 
-        if !micOK || !axOK || !keyOK || fnConflict || pendingUpdate != nil {
+        if !micOK || !axOK || needsLocalModels || needsCloudKey || fnConflict || pendingUpdate != nil {
             menu.addItem(NSMenuItem.separator())
             if let update = pendingUpdate {
                 let item = NSMenuItem(title: "Update Available: v\(update.version) (Install & Relaunch...)", action: #selector(promptAvailableUpdate), keyEquivalent: "")
                 item.target = self
                 menu.addItem(item)
             }
-            if !keyOK {
-                let item = NSMenuItem(title: "! Set Free Gemini / Groq API Key...", action: #selector(openAPIKeyDialog), keyEquivalent: "")
+            if needsLocalModels {
+                let title = modelMgr.isDownloading ? "Downloading Offline Models..." : "! Download Offline English + Bangla Models (~72 MB)"
+                let item = NSMenuItem(title: title, action: #selector(downloadStarterModelsAction), keyEquivalent: "")
+                item.target = self
+                item.isEnabled = !modelMgr.isDownloading
+                menu.addItem(item)
+            }
+            if needsCloudKey {
+                let item = NSMenuItem(title: "! Set Cloud API Key (or Switch to Local Offline)...", action: #selector(openAPIKeyDialog), keyEquivalent: "")
                 item.target = self
                 menu.addItem(item)
             }
@@ -330,6 +444,103 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 menu.addItem(item)
             }
         }
+
+        menu.addItem(NSMenuItem.separator())
+
+        // Local Language Picker (Bangla / English / Auto / Any Installed Pack)
+        let installedLangs = modelMgr.installedLanguages
+        let currentLangLabel: String
+        if cfg.localLanguage == "auto" {
+            let suffix = installedLangs.isEmpty ? "No Models" : installedLangs.map { $0.uppercased() }.joined(separator: " + ")
+            currentLangLabel = "Auto (\(suffix))"
+        } else {
+            currentLangLabel = modelMgr.displayName(forLanguage: cfg.localLanguage)
+        }
+        let localLangItem = NSMenuItem(title: "Local Language: \(currentLangLabel)", action: nil, keyEquivalent: "")
+        let localLangMenu = NSMenu()
+        let autoTitle = installedLangs.count > 1
+            ? "Auto-Detect (\(installedLangs.map { modelMgr.displayName(forLanguage: $0) }.joined(separator: " / ")))"
+            : "Auto-Detect (Default Installed)"
+        let autoLangItem = NSMenuItem(title: autoTitle, action: #selector(selectLocalLanguage(_:)), keyEquivalent: "")
+        autoLangItem.target = self
+        autoLangItem.representedObject = "auto"
+        autoLangItem.state = (cfg.localLanguage == "auto") ? .on : .off
+        localLangMenu.addItem(autoLangItem)
+
+        if !installedLangs.isEmpty {
+            localLangMenu.addItem(NSMenuItem.separator())
+            for code in installedLangs {
+                let item = NSMenuItem(
+                    title: "\(modelMgr.displayName(forLanguage: code)) (\(code.uppercased()))",
+                    action: #selector(selectLocalLanguage(_:)),
+                    keyEquivalent: ""
+                )
+                item.target = self
+                item.representedObject = code
+                item.state = (cfg.localLanguage.lowercased() == code.lowercased()) ? .on : .off
+                localLangMenu.addItem(item)
+            }
+        }
+        localLangItem.submenu = localLangMenu
+        menu.addItem(localLangItem)
+
+        // Offline Models Manager (Extensible to all TinyASR languages)
+        let modelsTitle = modelMgr.isDownloading
+            ? "Offline Models (Downloading...)"
+            : "Offline Models (\(installedLangs.isEmpty ? "None" : installedLangs.map { $0.uppercased() }.joined(separator: ", ")))"
+        let modelsItem = NSMenuItem(title: modelsTitle, action: nil, keyEquivalent: "")
+        let modelsMenu = NSMenu()
+
+        let usageMB = modelMgr.installedDiskUsageMB()
+        let usageHeader = NSMenuItem(
+            title: usageMB > 0.1
+                ? String(format: "Active Offline Models: %.1f MB (Extra packs saved in Application Support)", usageMB)
+                : "No offline models installed yet",
+            action: nil,
+            keyEquivalent: ""
+        )
+        usageHeader.isEnabled = false
+        modelsMenu.addItem(usageHeader)
+
+        let hasEN = modelMgr.installedPacks.contains { $0.id == "en" }
+        if !hasEN || !modelMgr.isCoreInstalled {
+            let starterItem = NSMenuItem(title: "Download English + Core Offline Pack (~38 MB)", action: #selector(downloadStarterModelsAction), keyEquivalent: "")
+            starterItem.target = self
+            starterItem.isEnabled = !modelMgr.isDownloading
+            modelsMenu.addItem(starterItem)
+        }
+
+        modelsMenu.addItem(NSMenuItem.separator())
+        for pack in LocalModelManager.catalog {
+            let bundled = modelMgr.isPackBundled(pack)
+            let installed = modelMgr.isPackInstalled(pack)
+            let label: String
+            if bundled {
+                label = "\(pack.displayName) — Built-in"
+            } else if installed {
+                label = "\(pack.displayName) — Installed (Click to Remove)"
+            } else {
+                label = "Download \(pack.displayName) (~\(String(format: "%.0f", pack.downloadSizeMB)) MB)"
+            }
+            let item = NSMenuItem(title: label, action: #selector(toggleLanguagePack(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = pack.id
+            item.state = installed ? .on : .off
+            item.isEnabled = !modelMgr.isDownloading && !bundled
+            modelsMenu.addItem(item)
+        }
+
+        modelsMenu.addItem(NSMenuItem.separator())
+        let openModelsItem = NSMenuItem(title: "Open Models Folder in Finder", action: #selector(openModelsFolder), keyEquivalent: "")
+        openModelsItem.target = self
+        modelsMenu.addItem(openModelsItem)
+
+        let freeRAMItem = NSMenuItem(title: "Unload Cached Models (Free RAM)", action: #selector(unloadCachedModels), keyEquivalent: "")
+        freeRAMItem.target = self
+        modelsMenu.addItem(freeRAMItem)
+
+        modelsItem.submenu = modelsMenu
+        menu.addItem(modelsItem)
 
         menu.addItem(NSMenuItem.separator())
 
@@ -380,7 +591,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         } else {
             for (idx, entry) in recentHistory.enumerated() {
                 let preview = entry.text.count > 55 ? String(entry.text.prefix(55)) + "..." : entry.text
-                let label = "\(preview)  [\(String(format: "%.1fs", entry.latency))]"
+                let label = "\(preview)  [\(String(format: "%.2fs", entry.latency))]"
                 let item = NSMenuItem(title: label, action: #selector(copyHistoryItem(_:)), keyEquivalent: "")
                 item.target = self
                 item.tag = idx
@@ -391,6 +602,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(histItem)
 
         menu.addItem(NSMenuItem.separator())
+
+        let liveHudItem = NSMenuItem(title: "Live Streaming Text in HUD (Local Mode)", action: #selector(toggleLivePreviewInHUD), keyEquivalent: "")
+        liveHudItem.target = self
+        liveHudItem.state = cfg.livePreviewInHUD ? .on : .off
+        menu.addItem(liveHudItem)
 
         let clipItem = NSMenuItem(title: "Restore Clipboard After Auto-Paste", action: #selector(toggleRestoreClipboard), keyEquivalent: "")
         clipItem.target = self
@@ -422,7 +638,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         checkUpdateItem.isEnabled = !UpdateManager.shared.isChecking && !UpdateManager.shared.isInstalling
         menu.addItem(checkUpdateItem)
 
-        let keyMenuItem = NSMenuItem(title: "Set API Keys (Gemini / Groq)...", action: #selector(openAPIKeyDialog), keyEquivalent: "")
+        let keyMenuItem = NSMenuItem(title: "Set Cloud API Keys (Optional Gemini / Groq)...", action: #selector(openAPIKeyDialog), keyEquivalent: "")
         keyMenuItem.target = self
         menu.addItem(keyMenuItem)
 
@@ -447,6 +663,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         guard let raw = sender.representedObject as? String, let mode = DictationMode(rawValue: raw) else { return }
         ConfigStore.shared.config.mode = mode
         ConfigStore.shared.save()
+        if mode == .translateToEnglish && ConfigStore.shared.config.modelPreference.isLocal {
+            hud.showWarning(text: "Local TinyASR transcribes directly (no translation)")
+        }
         updateStatusIcon(state: .idle)
         rebuildMenu()
     }
@@ -467,6 +686,111 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc private func selectModel(_ sender: NSMenuItem) {
         guard let raw = sender.representedObject as? String, let pref = ModelPreference(rawValue: raw) else { return }
         ConfigStore.shared.config.modelPreference = pref
+        ConfigStore.shared.save()
+        if pref.isLocal {
+            if LocalModelManager.shared.hasReadyLocalModel {
+                TinyASREngine.shared.prewarm(languageMode: ConfigStore.shared.config.localLanguage)
+                hud.showSuccess(text: "Switched to Local Offline TinyASR")
+            } else {
+                hud.showWarning(text: "Download offline models in Offline Models menu")
+            }
+        }
+        updateStatusIcon(state: .idle)
+        rebuildMenu()
+    }
+
+    @objc private func selectLocalLanguage(_ sender: NSMenuItem) {
+        guard let lang = sender.representedObject as? String else { return }
+        ConfigStore.shared.config.localLanguage = lang
+        ConfigStore.shared.config.modelPreference = .localTinyASR
+        ConfigStore.shared.save()
+        if LocalModelManager.shared.hasReadyLocalModel {
+            TinyASREngine.shared.prewarm(languageMode: lang)
+        }
+        let label = (lang == "auto") ? "Auto" : LocalModelManager.shared.displayName(forLanguage: lang)
+        hud.showSuccess(text: "Local language: \(label)")
+        updateStatusIcon(state: .idle)
+        rebuildMenu()
+    }
+
+    @objc private func downloadStarterModelsAction() {
+        hud.showTranscribing(text: "Downloading EN + BN models...")
+        rebuildMenu()
+        LocalModelManager.shared.downloadStarterPacks(
+            onProgress: { [weak self] status in
+                self?.hud.showTranscribing(text: status)
+            },
+            completion: { [weak self] result in
+                guard let self = self else { return }
+                switch result {
+                case .success:
+                    ConfigStore.shared.config.modelPreference = .localTinyASR
+                    ConfigStore.shared.save()
+                    TinyASREngine.shared.prewarm(languageMode: ConfigStore.shared.config.localLanguage)
+                    self.hud.showSuccess(text: "Offline EN + BN models ready!")
+                case .failure(let err):
+                    self.hud.showWarning(text: "Download failed: \(err.localizedDescription)")
+                }
+                self.updateStatusIcon(state: .idle)
+                self.rebuildMenu()
+            }
+        )
+    }
+
+    @objc private func toggleLanguagePack(_ sender: NSMenuItem) {
+        guard let packId = sender.representedObject as? String,
+              let pack = LocalModelManager.catalog.first(where: { $0.id == packId }) else { return }
+
+        guard !LocalModelManager.shared.isPackBundled(pack) else { return }
+
+        if LocalModelManager.shared.isPackInstalled(pack) {
+            let alert = NSAlert()
+            alert.alertStyle = .informational
+            alert.messageText = "Remove Offline Model Pack?"
+            alert.informativeText = "Remove \(pack.displayName) (\(pack.fileName)) from your Mac? You can re-download it anytime."
+            alert.addButton(withTitle: "Remove")
+            alert.addButton(withTitle: "Keep")
+            if presentFloatingAlert(alert) == .alertFirstButtonReturn {
+                TinyASREngine.shared.unloadAllModels()
+                try? LocalModelManager.shared.deletePack(pack)
+                hud.showSuccess(text: "Removed \(pack.displayName)")
+                rebuildMenu()
+            }
+            return
+        }
+
+        hud.showTranscribing(text: "Downloading \(pack.displayName)...")
+        rebuildMenu()
+        LocalModelManager.shared.downloadPack(
+            pack,
+            onProgress: { [weak self] status in
+                self?.hud.showTranscribing(text: status)
+            },
+            completion: { [weak self] result in
+                guard let self = self else { return }
+                switch result {
+                case .success:
+                    self.hud.showSuccess(text: "Installed \(pack.displayName)")
+                case .failure(let err):
+                    self.hud.showWarning(text: "Download failed: \(err.localizedDescription)")
+                }
+                self.rebuildMenu()
+            }
+        )
+    }
+
+    @objc private func openModelsFolder() {
+        try? FileManager.default.createDirectory(at: LocalModelManager.shared.modelsDirectory, withIntermediateDirectories: true)
+        NSWorkspace.shared.open(LocalModelManager.shared.modelsDirectory)
+    }
+
+    @objc private func unloadCachedModels() {
+        TinyASREngine.shared.unloadAllModels()
+        hud.showSuccess(text: "Freed cached model RAM")
+    }
+
+    @objc private func toggleLivePreviewInHUD() {
+        ConfigStore.shared.config.livePreviewInHUD.toggle()
         ConfigStore.shared.save()
         rebuildMenu()
     }
@@ -502,6 +826,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         ConfigStore.shared.save()
         scheduleBackgroundUpdateChecks()
         rebuildMenu()
+    }
+
+    private func promptFirstRunSetup() {
+        let alert = NSAlert()
+        alert.alertStyle = .informational
+        alert.messageText = "Welcome to OmniType — Choose Your Speech Engine"
+        alert.informativeText = """
+        • Local Offline (Recommended): Runs 100% on your Mac with TinyASR — free, private, zero API key needed (~72 MB download for English + Bangla + Auto-Detect).
+        • Cloud API (Optional): Use your own free Gemini or Groq API key for cloud rewriting or translation.
+        """
+        alert.addButton(withTitle: "Download Offline EN + BN (~72 MB)")
+        alert.addButton(withTitle: "Use Cloud API Key...")
+        alert.addButton(withTitle: "Later")
+
+        let resp = presentFloatingAlert(alert)
+        if resp == .alertFirstButtonReturn {
+            downloadStarterModelsAction()
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
+                self?.checkFnKeyConflictIfNeeded()
+            }
+        } else if resp == .alertSecondButtonReturn {
+            promptForAPIKeys(isFirstRun: true)
+        }
     }
 
     private func handlePostUpdateCheck() {
@@ -665,21 +1012,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func promptForAPIKeys(isFirstRun: Bool) {
         let alert = NSAlert()
-        alert.messageText = isFirstRun ? "Welcome to OmniType — Add Your Free API Key" : "Configure OmniType API Keys"
-        alert.informativeText = "OmniType uses your own API key (saved locally with chmod 600 at ~/.config/omnitype/config.json). Add a free Gemini key (aistudio.google.com/apikey) and/or an optional Groq key (console.groq.com) for automatic failover."
+        alert.messageText = isFirstRun ? "Configure Optional Cloud API Keys" : "Configure Optional Cloud API Keys"
+        alert.informativeText = "Not needed for Local Offline (TinyASR) mode! Add a free Gemini key (aistudio.google.com/apikey) and/or Groq key (console.groq.com) only if you want cloud modes or translation."
         alert.addButton(withTitle: "Save Keys")
         alert.addButton(withTitle: "Get Free Gemini Key")
         alert.addButton(withTitle: "Cancel")
 
         let stack = NSView(frame: NSRect(x: 0, y: 0, width: 380, height: 84))
 
-        let gemLabel = NSTextField(labelWithString: "Gemini API Key (recommended):")
+        let gemLabel = NSTextField(labelWithString: "Gemini API Key (optional):")
         gemLabel.frame = NSRect(x: 0, y: 64, width: 380, height: 18)
         gemLabel.font = NSFont.systemFont(ofSize: 12, weight: .medium)
         stack.addSubview(gemLabel)
 
         let gemInput = NSSecureTextField(frame: NSRect(x: 0, y: 38, width: 380, height: 22))
-        gemInput.placeholderString = ConfigStore.shared.config.geminiApiKey.isEmpty ? "AIza... (paste Gemini key)" : "Saved (leave blank to keep existing)"
+        gemInput.placeholderString = ConfigStore.shared.config.geminiApiKey.isEmpty ? "AIza... (optional)" : "Saved (leave blank to keep existing)"
         stack.addSubview(gemInput)
 
         let groqLabel = NSTextField(labelWithString: "Groq API Key (optional sub-second Whisper backup):")
@@ -702,6 +1049,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
             if !newGroq.isEmpty {
                 ConfigStore.shared.config.groqApiKey = newGroq
+            }
+            if isFirstRun && ConfigStore.shared.config.hasAnyKey && !LocalModelManager.shared.hasReadyLocalModel {
+                ConfigStore.shared.config.modelPreference = .autoFailover
             }
             ConfigStore.shared.save()
             hud.showSuccess(text: "API keys saved")
